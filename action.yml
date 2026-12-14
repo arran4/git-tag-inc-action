@@ -20,7 +20,7 @@ inputs:
     required: false
     default: ''
   action:
-    description: 'The action to run with git-tag-inc.'
+    description: 'Whitespace-separated git-tag-inc arguments (not shell code).'
     required: false
     default: ''
   mode:
@@ -30,7 +30,7 @@ inputs:
 
 outputs:
   version:
-    description: 'The resulting version tag.'
+    description: 'The exact resulting version tag when returned by the CLI.'
     value: ${{ steps.run-action.outputs.version }}
 
 runs:
@@ -38,13 +38,37 @@ runs:
   steps:
     - name: Run setup script
       if: ${{ inputs.mode == 'install' || inputs.mode == 'install and run' }}
-      run: bash $GITHUB_ACTION_PATH/setup.sh "${{ inputs.version }}" "${{ inputs.github-token }}" "${{ inputs.ref }}"
+      env:
+        TOOL_VERSION: ${{ inputs.version }}
+        TOOL_TOKEN: ${{ inputs.github-token }}
+        TOOL_REF: ${{ inputs.ref }}
+      run: bash "$GITHUB_ACTION_PATH/setup.sh" "$TOOL_VERSION" "$TOOL_TOKEN" "$TOOL_REF"
       shell: bash
     - name: Run git-tag-inc action
       id: run-action
       if: ${{ inputs.mode == 'run' || inputs.mode == 'install and run' }}
+      env:
+        ACTION_ARGS: ${{ inputs.action }}
       run: |
-        git-tag-inc ${{ inputs.action }}
-        VERSION=$(git describe --tags --abbrev=0)
-        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        if [[ "$ACTION_ARGS" == *\n'* || "$ACTION_ARGS" == *\r'* ]]; then
+          echo 'action must contain one line of arguments' >&2
+          exit 2
+        fi
+        read -r -a args <<< "$ACTION_ARGS"
+        help=$(git-tag-inc --help 2>&1 || true)
+        if [[ "$help" == *-output-tag* ]]; then
+          result=$(git-tag-inc --output-tag "${args[@]}")
+        else
+          result=$(git-tag-inc "${args[@]}")
+          # Compatibility for released tools without exact tagging output.
+          # A dry run or calculation must never report a previous tag.
+          if [[ -z "$result" && -n "$ACTION_ARGS" &&
+                ! "$ACTION_ARGS" =~ (^|[[:space:]])--?(dry|print-version-only|version|help)([[:space:]]|=|$) ]]; then
+            result=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          fi
+        fi
+        if [[ -n "$result" ]]; then printf '%s\n' "$result"; fi
+        if [[ "$result" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
+          printf 'version=%s\n' "$result" >> "$GITHUB_OUTPUT"
+        fi
       shell: bash
