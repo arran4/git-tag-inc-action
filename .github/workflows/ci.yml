@@ -1,0 +1,14 @@
+name: Verify Action
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  arguments:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash -n setup.sh run.sh tests/run.sh
+      - run: bash tests/run.sh

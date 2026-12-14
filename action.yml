@@ -28,9 +28,31 @@ inputs:
     required: false
     default: 'install and run'
 
+  operation:
+    description: 'local (existing CLI behavior), plan-release, or prepare-release'
+    default: 'local'
+  remote:
+    description: 'Configured Git remote for release operations'
+    default: 'origin'
+  branch:
+    description: 'Authoritative remote branch (required for preparation)'
+    default: ''
+  commit:
+    description: 'Full validated commit SHA (required for preparation)'
+    default: ''
+  existing-tag:
+    description: 'Recover an existing immutable tag; leave action empty'
+    default: ''
+  naming-mode:
+    description: 'Release operation naming mode (legacy, semver, arraneous or auto)'
+    default: 'legacy'
+  dry-run:
+    description: 'Validate a release preparation without pushing'
+    default: 'false'
+
 outputs:
   version:
-    description: 'The resulting version tag.'
+    description: 'The exact resulting version tag, when supported by the selected operation and CLI version.'
     value: ${{ steps.run-action.outputs.version }}
 
 runs:
@@ -38,13 +60,23 @@ runs:
   steps:
     - name: Run setup script
       if: ${{ inputs.mode == 'install' || inputs.mode == 'install and run' }}
-      run: bash $GITHUB_ACTION_PATH/setup.sh "${{ inputs.version }}" "${{ inputs.github-token }}" "${{ inputs.ref }}"
+      env:
+        TOOL_VERSION: ${{ inputs.version }}
+        TOOL_TOKEN: ${{ inputs.github-token }}
+        TOOL_REF: ${{ inputs.ref }}
+      run: bash "$GITHUB_ACTION_PATH/setup.sh" "$TOOL_VERSION" "$TOOL_TOKEN" "$TOOL_REF"
       shell: bash
     - name: Run git-tag-inc action
       id: run-action
       if: ${{ inputs.mode == 'run' || inputs.mode == 'install and run' }}
-      run: |
-        git-tag-inc ${{ inputs.action }}
-        VERSION=$(git describe --tags --abbrev=0)
-        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      env:
+        TAG_OPERATION: ${{ inputs.operation }}
+        TAG_ACTION: ${{ inputs.action }}
+        TAG_REMOTE: ${{ inputs.remote }}
+        TAG_BRANCH: ${{ inputs.branch }}
+        TAG_COMMIT: ${{ inputs.commit }}
+        TAG_EXISTING: ${{ inputs.existing-tag }}
+        TAG_NAMING_MODE: ${{ inputs.naming-mode }}
+        TAG_DRY_RUN: ${{ inputs.dry-run }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh"
       shell: bash

@@ -105,3 +105,53 @@ jobs:
 ## License
 
 This action is distributed under the same terms as the `git-tag-inc` tool itself. See the `LICENSE` file for details.
+
+## Stable release planning and preparation
+
+The new operations require a git-tag-inc version containing the release
+preparation interface (arran4/git-tag-inc#93). Until that version is released,
+use `ref` with the exact implementation commit for testing. The existing
+`mode: install`, `mode: run` and local tagging behavior remain available.
+
+The following example assumes the caller has already checked out and validated
+the exact authoritative branch commit, with Git push credentials and appropriate
+write permissions. Use a released Action and CLI version supporting these
+operations; the example uses a branch reference for development.
+
+```yaml
+- name: Prepare release tag
+  id: tagger
+  uses: arran4/git-tag-inc-action@main
+  with:
+    operation: prepare-release
+    remote: origin
+    branch: main
+    commit: ${{ github.sha }}
+    action: 'minor'
+- name: Consume exact tag
+  env:
+    TAG: ${{ steps.tagger.outputs.version }}
+  run: printf '%s\n' "$TAG"
+```
+
+| Input | Purpose |
+| --- | --- |
+| `operation` | local (default), plan-release, prepare-release |
+| `remote` | Configured Git remote, default origin |
+| `branch` | Authoritative branch for preparation |
+| `commit` | Full validated commit hash |
+| `existing-tag` | Recovery only, mutually exclusive with action |
+| `naming-mode` | legacy (default), semver, arraneous, auto |
+| `dry-run` | Validate without pushing |
+| `action` | Whitespace-separated CLI arguments; no shell quoting, expansion, or evaluation |
+
+Use `plan-release` to calculate without writing tags. Use `prepare-release` to
+verify and push an immutable tag; existing-tag recovery never creates a missing
+tag. The output is the exact tag printed by the CLI, not a separate Git history
+lookup. Local tagging with a compatible CLI also reports the exact tag; older
+versions without output-tag support may leave the output unset.
+
+This Action does not run your application tests, create releases, dispatch
+publication jobs or manage Git credentials. For GitHub workflows that create
+tags with GITHUB_TOKEN, explicitly dispatch the publisher in immutable tag
+context after preparation rather than relying on a tag push event.
