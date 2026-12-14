@@ -18,12 +18,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
           repository: arran4/git-tag-inc
           # Exact implementation revision until a CLI release contains the feature.
-          ref: 6867fe39a689210bd7007051eeb08126d505c52a
+          ref: 8ffb76da59e23b5b408e4a38b02e025138fdb231
           path: cli
           persist-credentials: false
       - uses: actions/setup-go@v7
