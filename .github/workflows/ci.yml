@@ -10,5 +10,73 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: bash -n setup.sh run.sh tests/run.sh
+      - run: |
+          for script in setup.sh run.sh tests/run.sh; do bash -n "$script"; done
       - run: bash tests/run.sh
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: arran4/git-tag-inc
+          # Exact implementation revision until a CLI release contains the feature.
+          ref: 6867fe39a689210bd7007051eeb08126d505c52a
+          path: cli
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - name: Verify and build CLI implementation
+        working-directory: cli
+        run: |
+          go test -race ./...
+          go vet ./...
+          go build -o "$RUNNER_TEMP/git-tag-inc" ./cmd/git-tag-inc
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Prepare local remote
+        id: fixture
+        run: |
+          set -euo pipefail
+          git init --bare "$RUNNER_TEMP/tag-remote.git"
+          git remote add test-remote "$RUNNER_TEMP/tag-remote.git"
+          git push test-remote HEAD:refs/heads/release/test
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: ./
+        id: plan
+        with:
+          mode: run
+          operation: plan-release
+          remote: test-remote
+          action: minor
+      - uses: ./
+        id: prepare
+        with:
+          mode: run
+          operation: prepare-release
+          remote: test-remote
+          branch: release/test
+          commit: ${{ steps.fixture.outputs.commit }}
+          action: minor
+      - uses: ./
+        id: recover
+        with:
+          mode: run
+          operation: prepare-release
+          remote: test-remote
+          branch: release/test
+          commit: ${{ steps.fixture.outputs.commit }}
+          existing-tag: ${{ steps.prepare.outputs.version }}
+      - name: Verify exact result and immutable remote tag
+        env:
+          PLAN: ${{ steps.plan.outputs.version }}
+          PREPARE: ${{ steps.prepare.outputs.version }}
+          RECOVER: ${{ steps.recover.outputs.version }}
+          COMMIT: ${{ steps.fixture.outputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$PLAN" == v0.1.0 && "$PREPARE" == "$PLAN" && "$RECOVER" == "$PLAN" ]]
+          [[ "$(git ls-remote --tags test-remote "refs/tags/$PREPARE" | cut -f1)" == "$COMMIT" ]]
