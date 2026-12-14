@@ -20,7 +20,7 @@ inputs:
     required: false
     default: ''
   action:
-    description: 'The action to run with git-tag-inc.'
+    description: 'Whitespace-separated git-tag-inc arguments (not shell code).'
     required: false
     default: ''
   mode:
@@ -28,31 +28,9 @@ inputs:
     required: false
     default: 'install and run'
 
-  operation:
-    description: 'local (existing CLI behavior), plan-release, or prepare-release'
-    default: 'local'
-  remote:
-    description: 'Configured Git remote for release operations'
-    default: 'origin'
-  branch:
-    description: 'Authoritative remote branch (required for preparation)'
-    default: ''
-  commit:
-    description: 'Full validated commit SHA (required for preparation)'
-    default: ''
-  existing-tag:
-    description: 'Recover an existing immutable tag; leave action empty'
-    default: ''
-  naming-mode:
-    description: 'Release operation naming mode (legacy, semver, arraneous or auto)'
-    default: 'legacy'
-  dry-run:
-    description: 'Validate a release preparation without pushing'
-    default: 'false'
-
 outputs:
   version:
-    description: 'The exact resulting version tag, when supported by the selected operation and CLI version.'
+    description: 'The exact resulting version tag when returned by the CLI.'
     value: ${{ steps.run-action.outputs.version }}
 
 runs:
@@ -70,13 +48,27 @@ runs:
       id: run-action
       if: ${{ inputs.mode == 'run' || inputs.mode == 'install and run' }}
       env:
-        TAG_OPERATION: ${{ inputs.operation }}
-        TAG_ACTION: ${{ inputs.action }}
-        TAG_REMOTE: ${{ inputs.remote }}
-        TAG_BRANCH: ${{ inputs.branch }}
-        TAG_COMMIT: ${{ inputs.commit }}
-        TAG_EXISTING: ${{ inputs.existing-tag }}
-        TAG_NAMING_MODE: ${{ inputs.naming-mode }}
-        TAG_DRY_RUN: ${{ inputs.dry-run }}
-      run: bash "$GITHUB_ACTION_PATH/run.sh"
+        ACTION_ARGS: ${{ inputs.action }}
+      run: |
+        if [[ "$ACTION_ARGS" == *\n'* || "$ACTION_ARGS" == *\r'* ]]; then
+          echo 'action must contain one line of arguments' >&2
+          exit 2
+        fi
+        read -r -a args <<< "$ACTION_ARGS"
+        help=$(git-tag-inc --help 2>&1 || true)
+        if [[ "$help" == *-output-tag* ]]; then
+          result=$(git-tag-inc --output-tag "${args[@]}")
+        else
+          result=$(git-tag-inc "${args[@]}")
+          # Compatibility for released tools without exact tagging output.
+          # A dry run or calculation must never report a previous tag.
+          if [[ -z "$result" && -n "$ACTION_ARGS" &&
+                ! "$ACTION_ARGS" =~ (^|[[:space:]])--?(dry|print-version-only|version|help)([[:space:]]|=|$) ]]; then
+            result=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          fi
+        fi
+        if [[ -n "$result" ]]; then printf '%s\n' "$result"; fi
+        if [[ "$result" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
+          printf 'version=%s\n' "$result" >> "$GITHUB_OUTPUT"
+        fi
       shell: bash
