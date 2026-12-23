@@ -1,0 +1,177 @@
+# https://arran4.github.io/blog/post/2026/043-canonical-github-actions-ci-cd-super-reference/
+name: CI/CD
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [build, release, publish-tag]
+        default: build
+      release_version_override:
+        description: 'Explicit Action release tag, e.g. v1.3 or v1.3.1'
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash -n setup.sh
+      - uses: ./
+        with:
+          mode: install
+          version: v1.3.10
+      - name: Verify established install-only interface
+        run: test "$(git-tag-inc --base-version v1.2.3 --print-version-only minor)" = v1.3.0
+      - uses: ./
+        id: legacy
+        with:
+          mode: run
+          action: --base-version v1.2.3 minor
+      - name: Verify existing CLI passthrough and output
+        env:
+          VERSION: ${{ steps.legacy.outputs.version }}
+        run: test "$VERSION" = v1.3.0
+      - uses: ./
+        id: install-run
+        with:
+          version: v1.3.10
+          action: --base-version v1.2.3 patch
+      - name: Verify default install-and-run mode
+        env:
+          VERSION: ${{ steps.install-run.outputs.version }}
+        run: test "$VERSION" = v1.2.4
+      - uses: actions/checkout@v7
+        with:
+          repository: arran4/git-tag-inc
+          # Candidate CLI revision; replace with a released version after upstream merge.
+          ref: a44a4835b552b49bb262dc428c49ff6128881c43
+          path: cli
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - name: Verify and build candidate CLI
+        working-directory: cli
+        run: |
+          go test -race ./...
+          go vet ./...
+          go build -o "$RUNNER_TEMP/git-tag-inc" ./cmd/git-tag-inc
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Prepare local remote
+        id: fixture
+        run: |
+          set -euo pipefail
+          git init --bare "$RUNNER_TEMP/tag-remote.git"
+          git remote add test-remote "$RUNNER_TEMP/tag-remote.git"
+          git push test-remote HEAD:refs/heads/release/test
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: ./
+        id: plan
+        with:
+          mode: run
+          action: --remote test-remote --stable-base --print-version-only minor
+      - uses: ./
+        id: prepare
+        with:
+          mode: run
+          action: --remote test-remote --branch release/test --commit ${{ steps.fixture.outputs.commit }} --stable-base --push minor
+      - uses: ./
+        id: recover
+        with:
+          mode: run
+          action: --remote test-remote --branch release/test --commit ${{ steps.fixture.outputs.commit }} --existing-tag ${{ steps.prepare.outputs.version }}
+      - uses: ./
+        id: unsafe
+        continue-on-error: true
+        with:
+          mode: run
+          action: '--remote test-remote --print-version-only patch ; touch injected'
+      - name: Verify exact tag and non-executed shell metacharacters
+        env:
+          PLAN: ${{ steps.plan.outputs.version }}
+          PREPARE: ${{ steps.prepare.outputs.version }}
+          RECOVER: ${{ steps.recover.outputs.version }}
+          COMMIT: ${{ steps.fixture.outputs.commit }}
+          UNSAFE: ${{ steps.unsafe.outcome }}
+        run: |
+          set -euo pipefail
+          [[ "$PLAN" == v0.1.0 && "$PREPARE" == "$PLAN" && "$RECOVER" == "$PLAN" ]]
+          [[ "$(git ls-remote --tags test-remote "refs/tags/$PREPARE" | cut -f1)" == "$COMMIT" ]]
+          [[ "$UNSAFE" == failure && ! -e injected ]]
+  prepare:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    concurrency:
+      group: action-release-preparation
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Create immutable Action version tag
+        env:
+          TAG: ${{ inputs.release_version_override }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          TAG="v${TAG#v}"
+          # Existing Action releases use two components (v1.2).
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          git fetch origin main --tags
+          [[ "$(git rev-parse origin/main)" == "$GITHUB_SHA" ]]
+          remote=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          target=$(awk '/\^\{\}$/ {print $1}' <<< "$remote")
+          if [[ -z "$target" ]]; then target=$(awk '{print $1}' <<< "$remote"); fi
+          if [[ -z "$target" ]]; then
+            [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+            git push --no-follow-tags origin "$GITHUB_SHA:refs/tags/$TAG" || true
+          fi
+          remote=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          target=$(awk '/\^\{\}$/ {print $1}' <<< "$remote")
+          if [[ -z "$target" ]]; then target=$(awk '{print $1}' <<< "$remote"); fi
+          [[ "$target" == "$GITHUB_SHA" ]]
+          gh workflow run ci.yml --ref "$TAG" -f mode=publish-tag
+  publish:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish-tag'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: action-publish-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Publish one immutable Action release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]]
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --generate-notes
+          fi
