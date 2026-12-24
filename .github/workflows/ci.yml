@@ -54,24 +54,12 @@ jobs:
         env:
           VERSION: ${{ steps.install-run.outputs.version }}
         run: test "$VERSION" = v1.2.4
-      - uses: actions/checkout@v7
+      - uses: ./
         with:
-          repository: arran4/git-tag-inc
-          # Candidate CLI revision; replace with a released version after upstream merge.
-          ref: a44a4835b552b49bb262dc428c49ff6128881c43
-          path: cli
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: cli/go.mod
-          cache-dependency-path: cli/go.sum
-      - name: Verify and build candidate CLI
-        working-directory: cli
-        run: |
-          go test -race ./...
-          go vet ./...
-          go build -o "$RUNNER_TEMP/git-tag-inc" ./cmd/git-tag-inc
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          mode: install
+          version: v1.3.11
+      - name: Verify released CLI version
+        run: git-tag-inc --version | grep -Fx 'git-tag-inc version 1.3.11'
       - name: Prepare local remote
         id: fixture
         run: |
