@@ -47,7 +47,8 @@ jobs:
         env:
           CLI_TAG: ${{ steps.cli-release.outputs.tag }}
         run: |
-          test "$(git-tag-inc --version)" = "git-tag-inc version ${CLI_TAG#v}"
+          set -euo pipefail
+          git-tag-inc --version | grep -Fx "git-tag-inc version ${CLI_TAG#v}"
           test "$(git-tag-inc --base-version v1.2.3 --print-version-only minor)" = v1.3.0
       - uses: ./
         id: legacy
