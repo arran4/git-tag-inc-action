@@ -30,12 +30,26 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: bash -n setup.sh
+      - name: Resolve current published CLI release
+        id: cli-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api repos/arran4/git-tag-inc/releases/latest --jq .tag_name)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: ./
         with:
           mode: install
-          version: v1.3.10
+          version: ${{ steps.cli-release.outputs.tag }}
       - name: Verify established install-only interface
-        run: test "$(git-tag-inc --base-version v1.2.3 --print-version-only minor)" = v1.3.0
+        env:
+          CLI_TAG: ${{ steps.cli-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git-tag-inc --version | grep -Fx "git-tag-inc version ${CLI_TAG#v}"
+          test "$(git-tag-inc --base-version v1.2.3 --print-version-only minor)" = v1.3.0
       - uses: ./
         id: legacy
         with:
@@ -48,30 +62,11 @@ jobs:
       - uses: ./
         id: install-run
         with:
-          version: v1.3.10
           action: --base-version v1.2.3 patch
       - name: Verify default install-and-run mode
         env:
           VERSION: ${{ steps.install-run.outputs.version }}
         run: test "$VERSION" = v1.2.4
-      - uses: actions/checkout@v7
-        with:
-          repository: arran4/git-tag-inc
-          # Candidate CLI revision; replace with a released version after upstream merge.
-          ref: a44a4835b552b49bb262dc428c49ff6128881c43
-          path: cli
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: cli/go.mod
-          cache-dependency-path: cli/go.sum
-      - name: Verify and build candidate CLI
-        working-directory: cli
-        run: |
-          go test -race ./...
-          go vet ./...
-          go build -o "$RUNNER_TEMP/git-tag-inc" ./cmd/git-tag-inc
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Prepare local remote
         id: fixture
         run: |
